@@ -11,9 +11,14 @@
 
 #define TAG "ClockSettingsAlarm"
 
+#define SNOOZE_MINUTES  9
+#define TIMEOUT_MINUTES 10
+
 typedef struct {
     DateTime now;
     IconAnimation* icon;
+    uint32_t alarm_start;
+    bool is_snooze;
 } ClockSettingsAlramModel;
 
 const NotificationSequence sequence_alarm = {
@@ -62,6 +67,13 @@ static void clock_settings_alarm_draw_callback(Canvas* canvas, void* ctx) {
         model->now.month,
         model->now.year);
     canvas_draw_str(canvas, 60, 44, buffer);
+
+    canvas_set_font(canvas, FontSecondary);
+    if(model->is_snooze) {
+        canvas_draw_str(canvas, 40, 62, "Snooze active");
+    } else {
+        canvas_draw_str(canvas, 34, 62, "Back=Snooze OK=Stop");
+    }
 }
 
 static void clock_settings_alarm_input_callback(InputEvent* input_event, void* ctx) {
@@ -76,6 +88,25 @@ void clock_settings_alarm_animation_callback(IconAnimation* instance, void* cont
     view_port_update(view_port);
 }
 
+static void clock_settings_alarm_snooze(void) {
+    DateTime now;
+    furi_hal_rtc_get_datetime(&now);
+
+    // Add snooze minutes
+    now.minute += SNOOZE_MINUTES;
+    if(now.minute >= 60) {
+        now.minute -= 60;
+        now.hour++;
+        if(now.hour >= 24) {
+            now.hour = 0;
+        }
+    }
+    now.second = 0;
+
+    furi_hal_rtc_set_alarm(&now, true);
+    FURI_LOG_I(TAG, "Snooze set for %02u:%02u", now.hour, now.minute);
+}
+
 int32_t clock_settings_alarm(void* p) {
     UNUSED(p);
 
@@ -84,6 +115,10 @@ int32_t clock_settings_alarm(void* p) {
 
     furi_hal_rtc_get_datetime(&model.now);
     model.icon = icon_animation_alloc(&A_Alarm_47x39);
+    model.alarm_start = furi_get_tick();
+    model.is_snooze = false;
+
+    const uint32_t timeout_ticks = TIMEOUT_MINUTES * 60 * 1000;
 
     // Alloc message queue
     FuriMessageQueue* event_queue = furi_message_queue_alloc(8, sizeof(InputEvent));
@@ -95,6 +130,7 @@ int32_t clock_settings_alarm(void* p) {
 
     // Register view port in GUI
     Gui* gui = furi_record_open(RECORD_GUI);
+    gui_set_lockdown_inhibit(gui, true);
     gui_add_view_port(gui, view_port, GuiLayerFullscreen);
 
     NotificationApp* notification = furi_record_open(RECORD_NOTIFICATION);
@@ -108,11 +144,28 @@ int32_t clock_settings_alarm(void* p) {
     InputEvent event;
     bool running = true;
     while(running) {
+        // Check auto-stop timeout
+        if((furi_get_tick() - model.alarm_start) >= timeout_ticks) {
+            FURI_LOG_I(TAG, "Alarm auto-stopped after %u minutes", TIMEOUT_MINUTES);
+            running = false;
+            break;
+        }
+
         if(furi_message_queue_get(event_queue, &event, 2000) == FuriStatusOk) {
             if(event.type == InputTypePress) {
-                running = false;
+                if(event.key == InputKeyOk || event.key == InputKeyBack) {
+                    // OK or Back = dismiss alarm
+                    FURI_LOG_I(TAG, "Alarm dismissed by user");
+                    running = false;
+                } else {
+                    // Any other key = snooze
+                    clock_settings_alarm_snooze();
+                    model.is_snooze = true;
+                    running = false;
+                }
             }
         } else {
+            // Timeout on queue get - re-trigger alarm sound
             notification_message(notification, &sequence_alarm);
             furi_hal_rtc_get_datetime(&model.now);
             view_port_update(view_port);
@@ -121,9 +174,12 @@ int32_t clock_settings_alarm(void* p) {
 
     icon_animation_stop(model.icon);
 
+    // Stop any ongoing sound/vibro
     notification_message_block(notification, &sequence_empty);
     furi_record_close(RECORD_NOTIFICATION);
 
+    // Restore lockdown and clean up
+    gui_set_lockdown_inhibit(gui, false);
     view_port_enabled_set(view_port, false);
     gui_remove_view_port(gui, view_port);
     view_port_free(view_port);

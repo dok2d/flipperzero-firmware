@@ -110,6 +110,24 @@ size_t gui_get_framebuffer_size(const Gui* gui);
  */
 void gui_set_lockdown(Gui* gui, bool lockdown);
 
+/** Inhibit lockdown mode
+ *
+ * When inhibit is enabled, lockdown mode is temporarily bypassed.
+ * This allows fullscreen views (like alarm) to be shown on locked screen.
+ *
+ * @param      gui      Gui instance
+ * @param      inhibit  bool, true to inhibit lockdown
+ */
+void gui_set_lockdown_inhibit(Gui* gui, bool inhibit);
+
+/** Check if Gui is in lockdown mode
+ *
+ * @param      gui   Gui instance
+ *
+ * @return     true if lockdown is active and not inhibited
+ */
+bool gui_is_lockdown(const Gui* gui);
+
 /** Acquire Direct Draw lock and get Canvas instance
  *
  * This method return Canvas instance for use in monopoly mode. Direct draw lock
